@@ -4,6 +4,7 @@
   const QUIZ_SIZE = 5;
   const RING_CIRCUMFERENCE = 2 * Math.PI * 52;
   const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const STORAGE_KEY = 'algo-quiz-progress-v1';
 
   class RequestError extends Error {}
 
@@ -133,6 +134,71 @@
     resetScoreRing();
   }
 
+  // ===== 刷新不丢答案：进度存档 =====
+  // 只存进行中的一轮（题目 + 答案 + 当前题号），不存判分结果。
+  // 题目必须一起存：后端每轮随机抽题，只存答案会让答案和题目对不上。
+  function saveProgress() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        v: 1,
+        questions: state.questions,
+        answers: state.answers,
+        currentIndex: state.currentIndex,
+      }));
+    } catch {
+      // localStorage 不可用（隐私模式 / 配额满）时静默降级，不影响答题。
+    }
+  }
+
+  function clearProgress() {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // 同上，忽略存储异常。
+    }
+  }
+
+  // 恢复存档；任何一项不合法就整份丢弃，返回 false 走原流程。
+  function loadProgress() {
+    let payload;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return false;
+      payload = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+
+    if (!payload || payload.v !== 1) return false;
+    if (!isValidQuiz({ questions: payload.questions })) return false;
+    if (!Array.isArray(payload.answers) || payload.answers.length !== QUIZ_SIZE) return false;
+    if (!Number.isInteger(payload.currentIndex)
+        || payload.currentIndex < 0
+        || payload.currentIndex >= QUIZ_SIZE) return false;
+
+    const answersValid = payload.answers.every((answer, index) => {
+      if (answer === null) return true;
+      return typeof answer === 'string'
+        && payload.questions[index].options.includes(answer);
+    });
+    if (!answersValid) return false;
+
+    state.questions = payload.questions;
+    state.answers = payload.answers;
+    state.currentIndex = payload.currentIndex;
+    return true;
+  }
+
+  // 页面启动入口：优先恢复上次进度，恢复不了才抽新题。
+  function restoreOrLoad() {
+    if (loadProgress()) {
+      showView('quiz');
+      renderQuestion({ focus: false });
+    } else {
+      loadQuiz();
+    }
+  }
+
   async function loadQuiz() {
     resetForNewRound();
     showView('loading');
@@ -156,6 +222,7 @@
 
       state.questions = payload.questions;
       state.answers = new Array(QUIZ_SIZE).fill(null);
+      saveProgress();
 
       showView('quiz');
       renderQuestion({ focus: false });
@@ -302,6 +369,7 @@
     if (index === state.currentIndex) return;
 
     state.currentIndex = index;
+    saveProgress();
     renderQuestion({ focus });
   }
 
@@ -376,6 +444,7 @@
       state.score = calculatedScore;
       state.submitted = true;
       state.submitting = false;
+      clearProgress();
 
       showView('result');
       renderResult();
@@ -588,6 +657,7 @@
     if (!question || !Number.isInteger(optionIndex)) return;
 
     state.answers[state.currentIndex] = question.options[optionIndex];
+    saveProgress();
 
     Array.from(els.optionsList.children).forEach((optionElement) => {
       const optionInput = optionElement.querySelector('.option-input');
@@ -613,5 +683,5 @@
   els.restartButton.addEventListener('click', loadQuiz);
   els.reloadQuiz.addEventListener('click', loadQuiz);
 
-  loadQuiz();
+  restoreOrLoad();
 })();
